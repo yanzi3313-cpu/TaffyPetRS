@@ -1,13 +1,22 @@
 [package]
 name = "taffy-pet"
-version = "0.3.2"
+version = "0.4.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "An unofficial Taffy desktop pet for Windows, written in Rust with zero third-party crates"
+repository = "https://github.com/yanzi3313-cpu/TaffyPetRS"
+readme = "README.md"
+keywords = ["desktop-pet", "windows", "rust", "taffy"]
+categories = ["gui"]
 
 [[bin]]
 name = "TaffyPetRS"
 path = "src/main.rs"
+
+[features]
+default = []
+# 把 assets/skin.rgba 编进 exe，做成一个双击即用的单文件
+embed-skin = []
 
 [profile.release]
 opt-level = "z"

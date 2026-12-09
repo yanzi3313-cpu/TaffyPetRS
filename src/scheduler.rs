@@ -3,11 +3,11 @@
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::constants::*;
 use crate::dialogue;
 use crate::platform::ffi::{GetLocalTime, SystemTime};
 use crate::rng::Rng;
 use crate::settings::Mode;
+use crate::triggers;
 
 #[derive(Clone, Copy, Default)]
 pub struct Parts {
@@ -84,20 +84,20 @@ impl Scheduler {
             off_done: false,
             weather_day: 0,
             weather_spoken: [0; 3],
-            last_weather_check: now - Duration::from_secs(WEATHER_INTERVAL_S),
+            last_weather_check: now - Duration::from_secs(3600),
             last_chat: now,
-            next_chat_secs: CHATTY_MIN_S,
+            next_chat_secs: 180,
             last_line: String::new(),
         }
     }
 
-    fn dedup(&mut self, text: String) -> String {
+    fn dedup(&mut self, text: String, section: &str) -> String {
         let mut out = text;
         for _ in 0..3 {
             if out != self.last_line {
                 break;
             }
-            out = dialogue::chat(&mut self.rng).to_string();
+            out = dialogue::line(section, &mut self.rng);
         }
         self.last_line = out.clone();
         out
@@ -108,6 +108,8 @@ impl Scheduler {
         let now = now_parts();
         let hour = now.hour;
         let minute = now.minute;
+        let now_min = (hour * 60 + minute) as i32;
+        let cfg = triggers::snapshot();
 
         if self.last_day != now.day {
             self.last_day = now.day;
@@ -125,29 +127,31 @@ impl Scheduler {
 
         // 1. 时段问候
         let slot = slot_of(hour);
-        if slot != self.last_greet_slot {
+        if cfg.greet && slot != self.last_greet_slot {
             self.last_greet_slot = slot;
-            return Some(dialogue::greeting(hour, &mut self.rng).to_string());
+            return Some(dialogue::greeting(hour, &mut self.rng));
         }
 
         // 2. 天气（只在真的需要提醒时开口）
-        if let Some(w) = *weather_slot().lock().unwrap() {
-            let mut kind = None;
-            if w.precip > 0.0 && self.weather_spoken[0] < 2 {
-                kind = Some(0);
-            } else if w.temp <= 5.0 && self.weather_spoken[1] < 2 {
-                kind = Some(1);
-            } else if w.temp >= 32.0 && self.weather_spoken[2] < 2 {
-                kind = Some(2);
-            }
-            if let Some(k) = kind {
-                self.weather_spoken[k] += 1;
-                let line = match k {
-                    0 => dialogue::rain(&mut self.rng),
-                    1 => dialogue::cold(&mut self.rng),
-                    _ => dialogue::hot(&mut self.rng),
-                };
-                return Some(self.dedup(line.to_string()));
+        if cfg.weather.enabled {
+            if let Some(w) = *weather_slot().lock().unwrap() {
+                let mut kind = None;
+                if w.precip > 0.0 && self.weather_spoken[0] < 2 {
+                    kind = Some(0);
+                } else if w.temp <= 5.0 && self.weather_spoken[1] < 2 {
+                    kind = Some(1);
+                } else if w.temp >= 32.0 && self.weather_spoken[2] < 2 {
+                    kind = Some(2);
+                }
+                if let Some(k) = kind {
+                    self.weather_spoken[k] += 1;
+                    let (section, line) = match k {
+                        0 => ("rain", dialogue::line("rain", &mut self.rng)),
+                        1 => ("cold", dialogue::line("cold", &mut self.rng)),
+                        _ => ("hot", dialogue::line("hot", &mut self.rng)),
+                    };
+                    return Some(self.dedup(line, section));
+                }
             }
         }
 
@@ -157,46 +161,52 @@ impl Scheduler {
         }
 
         // 3. 喝水
-        if (9..22).contains(&hour) && self.last_water.elapsed() >= Duration::from_secs(WATER_INTERVAL_S) {
+        if cfg.water.enabled
+            && cfg.water.in_window(now_min)
+            && self.last_water.elapsed() >= Duration::from_secs(cfg.water.interval_s)
+        {
             self.last_water = Instant::now();
-            let line = dialogue::water(&mut self.rng).to_string();
-            return Some(self.dedup(line));
+            crate::stats::inc_water();
+            let line = dialogue::line("water", &mut self.rng);
+            return Some(self.dedup(line, "water"));
         }
 
         // 4. 久坐
-        if (9..21).contains(&hour) && self.last_rest.elapsed() >= Duration::from_secs(REST_INTERVAL_S) {
+        if cfg.rest.enabled
+            && cfg.rest.in_window(now_min)
+            && self.last_rest.elapsed() >= Duration::from_secs(cfg.rest.interval_s)
+        {
             self.last_rest = Instant::now();
-            let line = dialogue::rest(&mut self.rng).to_string();
-            return Some(self.dedup(line));
+            let line = dialogue::line("rest", &mut self.rng);
+            return Some(self.dedup(line, "rest"));
         }
 
-        // 5. 饭点
-        let lunch_window = hour == 11 && minute >= 30 || hour == 12 && minute <= 30;
-        let dinner_window = hour == 17 && minute >= 30 || hour == 18 && minute <= 30;
-        if lunch_window && !self.meal_done[0] {
+        // 5. 饭点 / 下班
+        if cfg.lunch.enabled && cfg.lunch.in_window(now_min) && !self.meal_done[0] {
             self.meal_done[0] = true;
-            let line = dialogue::lunch(&mut self.rng).to_string();
-            return Some(self.dedup(line));
+            let line = dialogue::line("lunch", &mut self.rng);
+            return Some(self.dedup(line, "lunch"));
         }
-        if dinner_window && !self.meal_done[1] {
+        if cfg.dinner.enabled && cfg.dinner.in_window(now_min) && !self.meal_done[1] {
             self.meal_done[1] = true;
-            let line = dialogue::dinner(&mut self.rng).to_string();
-            return Some(self.dedup(line));
+            let line = dialogue::line("dinner", &mut self.rng);
+            return Some(self.dedup(line, "dinner"));
         }
-
-        // 6. 下班
-        if dinner_window && !self.off_done {
+        if cfg.offwork.enabled && cfg.offwork.in_window(now_min) && !self.off_done {
             self.off_done = true;
-            let line = dialogue::offwork(&mut self.rng).to_string();
-            return Some(self.dedup(line));
+            let line = dialogue::line("offwork", &mut self.rng);
+            return Some(self.dedup(line, "offwork"));
         }
 
-        // 7. 话痨档闲聊
-        if mode == Mode::Chatty && self.last_chat.elapsed() >= Duration::from_secs(self.next_chat_secs) {
+        // 6. 话痨档闲聊
+        if mode == Mode::Chatty
+            && cfg.chat
+            && self.last_chat.elapsed() >= Duration::from_secs(self.next_chat_secs)
+        {
             self.last_chat = Instant::now();
-            self.next_chat_secs = self.rng.u64_range(CHATTY_MIN_S, CHATTY_MAX_S);
-            let line = dialogue::chat(&mut self.rng).to_string();
-            return Some(self.dedup(line));
+            self.next_chat_secs = self.rng.u64_range(cfg.chat_min_s, cfg.chat_max_s);
+            let line = dialogue::line("chat", &mut self.rng);
+            return Some(self.dedup(line, "chat"));
         }
 
         None
@@ -204,7 +214,8 @@ impl Scheduler {
 
     pub fn on_user_spoke(&mut self) {
         self.last_chat = Instant::now();
-        self.next_chat_secs = self.rng.u64_range(CHATTY_MIN_S, CHATTY_MAX_S);
+        let cfg = triggers::snapshot();
+        self.next_chat_secs = self.rng.u64_range(cfg.chat_min_s, cfg.chat_max_s);
     }
 }
 

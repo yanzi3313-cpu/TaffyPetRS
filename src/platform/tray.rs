@@ -49,12 +49,19 @@ fn build(hwnd: HWND, tip: &str) -> NotifyIconDataW {
 pub fn add(hwnd: HWND, tip: &str) -> bool {
     let data = build(hwnd, tip);
     unsafe {
+        // 先按 GUID 删一次：上次被强杀/Explorer 重启留下的幽灵项可能挂在旧 hwnd 上，
+        // 直接 ADD 会失败，MODIFY 又改不动，于是托盘就空了。
+        Shell_NotifyIconW(NIM_DELETE, &data);
         if Shell_NotifyIconW(NIM_ADD, &data) != 0 {
             return true;
         }
-        // 同 GUID 的旧图标（上次被强杀留下的）还在时 NIM_ADD 会失败，改用 MODIFY 顶掉它，
-        // 这样反复重启也只会有一只图标。
-        Shell_NotifyIconW(NIM_MODIFY, &data) != 0
+        // 同 GUID 的项如果还在，用 MODIFY 顶掉。
+        if Shell_NotifyIconW(NIM_MODIFY, &data) != 0 {
+            return true;
+        }
+        // 最后再删一次 + 加一次，覆盖 Explorer 刚重启的竞态。
+        Shell_NotifyIconW(NIM_DELETE, &data);
+        Shell_NotifyIconW(NIM_ADD, &data) != 0
     }
 }
 

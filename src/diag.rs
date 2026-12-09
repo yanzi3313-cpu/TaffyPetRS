@@ -36,6 +36,14 @@ pub fn init() {
 
 pub fn log(line: &str) {
     if let Some(path) = LOG_PATH.get() {
+        // 超过 512 KB 就轮转一次，避免长年累月把磁盘写满。
+        if let Ok(m) = std::fs::metadata(path) {
+            if m.len() > 512 * 1024 {
+                let old = path.with_extension("log.1");
+                let _ = std::fs::remove_file(&old);
+                let _ = std::fs::rename(path, &old);
+            }
+        }
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
             let now = crate::scheduler::now_parts();
             let _ = writeln!(

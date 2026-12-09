@@ -39,4 +39,13 @@ impl Rng {
     pub fn pick<'a>(&mut self, pool: &'a [&'a str]) -> &'a str {
         pool[(self.next() as usize) % pool.len()]
     }
+
+    /// 取 `0..len` 的下标，给 `Vec<String>` 这类池子用。
+    pub fn index(&mut self, len: usize) -> usize {
+        if len == 0 {
+            0
+        } else {
+            (self.next() as usize) % len
+        }
+    }
 }

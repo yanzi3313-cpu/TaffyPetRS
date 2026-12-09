@@ -11,6 +11,8 @@ pub struct World {
     pub home_x: i32,
     pub w: i32,
     pub screen_w: i32,
+    /// 鼠标是否在塔菲附近：只有靠近时才做 16 方向视线，避免鼠标没动塔菲自己乱瞟。
+    pub cursor_near: bool,
 }
 
 pub struct Behavior {
@@ -91,10 +93,15 @@ impl Behavior {
             anim.play(ROW_INSPECT, false);
             crate::diag::log("action: inspect");
         } else if r < 90 {
-            let row = if rng.chance(50) { ROW_LOOK_A } else { ROW_LOOK_B };
-            anim.play(row, false);
-            self.glance_until = Some(Instant::now() + Duration::from_millis(GLANCE_MS));
-            crate::diag::log("action: look");
+            if world.cursor_near {
+                let row = if rng.chance(50) { ROW_LOOK_A } else { ROW_LOOK_B };
+                anim.play(row, false);
+                self.glance_until = Some(Instant::now() + Duration::from_millis(GLANCE_MS));
+                crate::diag::log("action: look");
+            } else {
+                anim.play(ROW_WAIT, false);
+                crate::diag::log("action: wait");
+            }
         } else {
             anim.play(ROW_JUMP, false);
             crate::diag::log("action: jump");

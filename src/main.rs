@@ -10,12 +10,16 @@ mod behavior;
 mod constants;
 mod diag;
 mod dialogue;
+mod pause;
 mod platform;
 mod render;
 mod rng;
 mod scheduler;
 mod settings;
 mod sprite;
+mod stats;
+mod triggers;
+mod update;
 
 fn main() {
     app::run();

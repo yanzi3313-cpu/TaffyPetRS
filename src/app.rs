@@ -7,6 +7,7 @@ use crate::assets::Sheet;
 use crate::behavior::{Behavior, World};
 use crate::constants::*;
 use crate::dialogue;
+use crate::pause;
 use crate::platform::ffi::*;
 use crate::platform::gdi::Canvas;
 use crate::platform::menu::{self, Item};
@@ -17,6 +18,8 @@ use crate::rng::Rng;
 use crate::scheduler::{self, Scheduler};
 use crate::settings::{self, Mode, Settings};
 use crate::sprite::Anim;
+use crate::stats;
+use crate::triggers;
 
 pub struct Bubble {
     pub lines: Vec<String>,
@@ -51,6 +54,7 @@ pub struct App {
     dirty: bool,
     gdiplus: usize,
     tray_added: bool,
+    tray_retry: u8,
     quitting: bool,
 }
 
@@ -75,6 +79,11 @@ impl App {
                 return None;
             }
         };
+        crate::diag::log(if sheet.embedded {
+            "素材来源: 内嵌（单文件模式）"
+        } else {
+            "素材来源: assets\\skin.rgba"
+        });
 
         let scale = settings.scale;
         let (cw, ch, w, h) = layout(scale);
@@ -119,11 +128,17 @@ impl App {
             dirty: true,
             gdiplus,
             tray_added: false,
+            tray_retry: 0,
             quitting: false,
         })
     }
 
     fn say(&mut self, text: &str) {
+        if text.trim().is_empty() {
+            return;
+        }
+        crate::diag::log(&format!("say: {text}"));
+        stats::inc_speak();
         let lines = dialogue::wrap(text, BUBBLE_CHARS_PER_LINE, MAX_BUBBLE_LINES);
         self.bubble = Some(Bubble {
             lines,
@@ -152,6 +167,15 @@ impl App {
         self.dirty = false;
     }
 
+    fn cursor_near(&self) -> bool {
+        let mut p = Point::default();
+        unsafe { GetCursorPos(&mut p) };
+        p.x >= self.x - 60
+            && p.x <= self.x + self.w + 60
+            && p.y >= self.y - 40
+            && p.y <= self.y + self.h + 40
+    }
+
     fn anim_tick(&mut self) {
         let screen_w = window::work_area().right;
         let mut world = World {
@@ -159,6 +183,7 @@ impl App {
             home_x: self.home_x,
             w: self.w,
             screen_w,
+            cursor_near: self.cursor_near(),
         };
         let changed = self.beh.tick(ANIM_TICK_MS as i32, &mut self.anim, &mut world);
         if world.x != self.x {
@@ -180,6 +205,7 @@ impl App {
             home_x: self.home_x,
             w: self.w,
             screen_w,
+            cursor_near: self.cursor_near(),
         };
         self.beh
             .logic(&mut self.rng, &mut self.anim, &mut world, self.dragging);
@@ -190,12 +216,25 @@ impl App {
         }
 
         let busy = self.bubble.is_some();
-        if let Some(line) = self.sched.tick(self.mode, busy) {
-            crate::diag::log(&format!("say: {line}"));
+        if pause::check() {
+            // 免打扰：动画照常，但不排任何事件
+        } else if let Some(line) = self.sched.tick(self.mode, busy) {
             self.say(&line);
         }
         if self.dirty {
             self.paint();
+        }
+    }
+
+    fn retry_tray(&mut self) {
+        if self.tray_added || self.tray_retry >= 10 {
+            return;
+        }
+        self.tray_retry += 1;
+        let ok = tray::add(self.hwnd, APP_TITLE);
+        self.tray_added = ok;
+        if ok {
+            crate::diag::log("托盘图标: 已添加（重试）");
         }
     }
 
@@ -204,16 +243,16 @@ impl App {
         let r = self.rng.range(0, 99);
         let text = if r < 42 {
             self.anim.play(ROW_WAVE, false);
-            dialogue::chat(&mut self.rng).to_string()
+            dialogue::click("click_wave", &mut self.rng)
         } else if r < 66 {
             self.anim.play(ROW_JUMP, false);
-            dialogue::chat(&mut self.rng).to_string()
+            dialogue::click("click_jump", &mut self.rng)
         } else if r < 82 {
             self.anim.play(ROW_INSPECT, false);
-            dialogue::water(&mut self.rng).to_string()
+            dialogue::click("click_inspect", &mut self.rng)
         } else {
             self.anim.play(ROW_FAIL, false);
-            dialogue::FAIL.to_string()
+            dialogue::click("click_sulk", &mut self.rng)
         };
         self.say(&text);
         self.dirty = true;
@@ -227,7 +266,8 @@ impl App {
         self.home_y = self.y;
         window::move_to(self.hwnd, self.x, self.y);
         window::show(self.hwnd);
-        self.say("塔菲在这儿喵～");
+        let line = dialogue::line("recall", &mut self.rng);
+        self.say(&line);
         self.dirty = true;
         self.save_position();
     }
@@ -257,6 +297,58 @@ impl App {
         self.scale = scale;
         self.rebuild_surface();
         self.save_position();
+    }
+
+    fn pause_one_hour(&mut self) {
+        let until = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+            + 3600;
+        pause::set_until(until, "1 小时后".to_string());
+        self.say("塔菲安静一小时喵");
+    }
+
+    fn pause_until_morning(&mut self) {
+        let p = scheduler::now_parts();
+        let now_sec = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let cur = (p.hour as u64) * 3600 + (p.minute as u64) * 60 + p.second as u64;
+        let target = 8 * 3600;
+        let secs = if cur < target {
+            target - cur
+        } else {
+            86400 - cur + target
+        };
+        pause::set_until(now_sec + secs, "明早 08:00".to_string());
+        self.say("塔菲到明早再说话喵");
+    }
+
+    fn resume(&mut self) {
+        pause::clear();
+        self.say("塔菲回来啦喵");
+    }
+
+    fn reset_position(&mut self) {
+        let area = window::work_area();
+        self.x = area.right - self.w - 40;
+        self.y = area.bottom - self.h;
+        self.home_x = self.x;
+        self.home_y = self.y;
+        window::move_to(self.hwnd, self.x, self.y);
+        self.say("塔菲回右下角喵");
+        self.dirty = true;
+        self.save_position();
+    }
+
+    fn reset_all(&mut self) {
+        self.mode = Mode::Normal;
+        self.scale = DEFAULT_SCALE;
+        self.rebuild_surface();
+        self.reset_position();
+        self.say("设置恢复默认喵");
     }
 
     fn rebuild_surface(&mut self) {
@@ -295,6 +387,7 @@ impl App {
             Item::action(4, "走两步"),
             Item::sep(),
             Item::checked(5, "回到右下角", false),
+            Item::action(15, if pause::is_paused() { "取消安静" } else { "安静 1 小时" }),
             Item::sep(),
             Item::checked(6, "安静", self.mode == Mode::Quiet),
             Item::checked(7, "正常", self.mode == Mode::Normal),
@@ -311,6 +404,7 @@ impl App {
     fn tray_items(&self) -> Vec<Item> {
         vec![
             Item::action(5, "把塔菲叫回来"),
+            Item::action(15, if pause::is_paused() { "取消安静" } else { "安静 1 小时" }),
             Item::action(14, "设置面板…"),
             Item::sep(),
             Item::checked(6, "安静", self.mode == Mode::Quiet),
@@ -330,7 +424,7 @@ impl App {
     fn command(&mut self, cmd: u32) {
         match cmd {
             1 => {
-                let line = dialogue::chat(&mut self.rng).to_string();
+                let line = dialogue::line("chat", &mut self.rng);
                 self.say(&line);
             }
             2 => {
@@ -350,6 +444,7 @@ impl App {
                     home_x: self.home_x,
                     w: self.w,
                     screen_w,
+                    cursor_near: self.cursor_near(),
                 };
                 self.beh.request_walk(&mut self.rng, &mut self.anim, &mut world);
                 self.dirty = true;
@@ -381,6 +476,17 @@ impl App {
                 // 不在这里建窗口：本函数是在持锁时被调用的，建窗会把消息循环带回锁里。
                 unsafe { PostMessageW(self.hwnd, WM_APP + 7, 0, 0) };
             }
+            15 => {
+                if pause::is_paused() {
+                    self.resume();
+                } else {
+                    self.pause_one_hour();
+                }
+            }
+            16 => self.pause_until_morning(),
+            17 => self.resume(),
+            18 => self.reset_position(),
+            19 => self.reset_all(),
             _ => {}
         }
         if self.dirty {
@@ -505,6 +611,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     match wp {
                         1 => app.anim_tick(),
                         2 => app.logic_tick(),
+                        3 => app.retry_tray(),
                         _ => {}
                     }
                 }
@@ -637,6 +744,9 @@ pub fn run() {
     }
 
     let settings = Settings::load();
+    dialogue::ensure_file();
+    triggers::ensure_file();
+    stats::init();
     let (_, _, w, h) = layout(settings.scale);
 
     let mut token: usize = 0;
@@ -696,14 +806,18 @@ pub fn run() {
     unsafe {
         SetTimer(hwnd, 1, ANIM_TICK_MS, std::ptr::null());
         SetTimer(hwnd, 2, LOGIC_MS_PLACEHOLDER, std::ptr::null());
+        SetTimer(hwnd, 3, 3000, std::ptr::null());
     }
 
-    // 天气线程：延迟 3 秒拉第一次，之后每 30 分钟一次
+    // 天气线程：延迟 3 秒拉第一次，之后按 triggers.ini 的间隔拉
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_secs(3));
         loop {
-            scheduler::fetch_weather();
-            std::thread::sleep(Duration::from_secs(WEATHER_INTERVAL_S));
+            let cfg = triggers::snapshot();
+            if cfg.weather.enabled {
+                scheduler::fetch_weather();
+            }
+            std::thread::sleep(Duration::from_secs(cfg.weather.interval_s.max(60)));
         }
     });
 

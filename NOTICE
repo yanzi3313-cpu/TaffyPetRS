@@ -1,0 +1,23 @@
+TaffyPetRS
+Copyright 2026 TaffyPetRS contributors
+
+This product is licensed under the MIT License OR the Apache License, Version 2.0.
+You may choose either license.
+
+Character and art assets
+------------------------
+The character "塔菲" (Taffy), its name, likeness, and the sprite sheet
+assets/skin.rgba are NOT part of this project's source code and are NOT
+licensed under MIT or Apache-2.0. All rights remain with their respective
+owners. They are included only for personal, non-commercial study and are
+excluded from the public repository by .gitignore. Do not redistribute or
+use them commercially without permission from the rights holder.
+
+This is an unofficial fan project and is not affiliated with or endorsed by
+the rights holder.
+
+Third-party software
+--------------------
+This project has no third-party Rust crate dependencies. It links only
+against Windows system libraries (user32, gdi32, gdiplus, shell32, advapi32,
+winhttp) provided by the operating system.

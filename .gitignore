@@ -1,0 +1,31 @@
+# Rust build output
+/target/
+
+# Installed copy, packaged binaries and local install scripts
+/app/
+/dist/
+
+# Local linker config (machine-specific paths)
+/.cargo/
+
+# Character art: not licensed with the code, do not publish it
+/assets/skin.rgba
+/assets/taffy.ico
+*.rgba
+/预览.png
+/预览-设置.png
+
+# Internal working notes (contain local paths)
+/版本台账.md
+/检查清单.md
+/设计-模块与需求-v2.md
+/需求规格-v2.md
+
+# Local logs / symbols
+*.log
+*.pdb
+
+# OS junk
+.DS_Store
+Thumbs.db
+desktop.ini

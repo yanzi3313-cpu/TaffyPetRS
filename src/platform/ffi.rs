@@ -305,6 +305,7 @@ extern "system" {
     pub fn TrackPopupMenu(menu: HMENU, flags: u32, x: i32, y: i32, reserved: i32, h: HWND, rect: *const c_void) -> u32;
     pub fn DestroyMenu(menu: HMENU) -> i32;
     pub fn SetForegroundWindow(h: HWND) -> i32;
+    pub fn ShellExecuteW(h: HWND, op: *const u16, file: *const u16, params: *const u16, dir: *const u16, show: i32) -> isize;
     pub fn GetSystemMetrics(index: i32) -> i32;
     pub fn SystemParametersInfoW(action: u32, param: u32, data: *mut c_void, win_ini: u32) -> i32;
     pub fn PostMessageW(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> i32;

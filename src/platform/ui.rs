@@ -1,6 +1,7 @@
 //! 设置面板：一只正常的 Windows 小窗，管档位、大小、自启和常用动作。
 //! 和桌宠解耦：面板只读 settings.ini，改动用 WM_APP+5 回投给桌宠，桌宠改完再叫面板重画。
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use super::ffi::*;
@@ -27,6 +28,13 @@ fn hover_slot() -> &'static Mutex<i32> {
 fn pet_slot() -> &'static Mutex<isize> {
     static S: OnceLock<Mutex<isize>> = OnceLock::new();
     S.get_or_init(|| Mutex::new(0))
+}
+
+/// 面板当前是不是「关于」页。
+static ABOUT: AtomicBool = AtomicBool::new(false);
+
+fn about_open() -> bool {
+    ABOUT.load(Ordering::Relaxed)
 }
 
 fn hand_cursor() -> HCURSOR {
@@ -138,9 +146,14 @@ fn scale_rect(i: i32) -> R {
     R { x: 20 + i * 122, y: 174, w: 116, h: 36 }
 }
 const TOGGLE: R = R { x: 336, y: 226, w: 44, h: 24 };
-const BTN_SAY: R = R { x: 20, y: 286, w: 110, h: 38 };
-const BTN_RECALL: R = R { x: 140, y: 286, w: 120, h: 38 };
-const BTN_QUIT: R = R { x: 280, y: 286, w: 100, h: 38 };
+const BTN_SAY: R = R { x: 20, y: 286, w: 100, h: 38 };
+const BTN_RECALL: R = R { x: 130, y: 286, w: 110, h: 38 };
+const BTN_ABOUT: R = R { x: 250, y: 286, w: 50, h: 38 };
+const BTN_QUIT: R = R { x: 310, y: 286, w: 70, h: 38 };
+
+const A_REPO: R = R { x: 20, y: 286, w: 120, h: 38 };
+const A_LOGS: R = R { x: 150, y: 286, w: 100, h: 38 };
+const A_BACK: R = R { x: 260, y: 286, w: 120, h: 38 };
 
 unsafe fn round_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> *mut c_void {
     let mut p: *mut c_void = std::ptr::null_mut();
@@ -197,8 +210,26 @@ fn hit(x: i32, y: i32) -> i32 {
     if inside(BTN_RECALL) {
         return 9;
     }
+    if inside(BTN_ABOUT) {
+        return 11;
+    }
     if inside(BTN_QUIT) {
         return 10;
+    }
+    0
+}
+
+/// 关于页的命中：1 打开仓库 / 2 打开日志目录 / 3 返回。
+fn about_hit(x: i32, y: i32) -> i32 {
+    let inside = |r: R| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+    if inside(A_REPO) {
+        return 1;
+    }
+    if inside(A_LOGS) {
+        return 2;
+    }
+    if inside(A_BACK) {
+        return 3;
     }
     0
 }
@@ -216,6 +247,95 @@ fn command_of(id: i32) -> u32 {
 }
 
 // ---------- 绘制 ----------
+
+unsafe fn about_button(g: *mut c_void, t: &Theme, r: R, label: &str, hovered: bool, primary: bool) {
+    fill_round(
+        g,
+        if primary {
+            t.accent
+        } else if hovered {
+            t.soft
+        } else {
+            t.white
+        },
+        r,
+        10.0,
+    );
+    if !primary {
+        stroke_round(g, t.pen_border, r, 10.0);
+    }
+    text(
+        g,
+        t.body,
+        if primary { t.white } else { t.text },
+        t.center,
+        label,
+        r,
+    );
+}
+
+unsafe fn paint_about(g: *mut c_void, t: &Theme, hv: i32, canvas: &Canvas) {
+    let icon = tray::app_icon();
+    if icon != 0 {
+        GdipFlush(g, 1);
+        DrawIconEx(canvas.memdc, 24, 24, icon, 56, 56, 0, 0, DI_NORMAL);
+    }
+    text(g, t.title, t.text, t.left, "TaffyPetRS", R { x: 96, y: 20, w: 260, h: 30 });
+    text(
+        g,
+        t.small,
+        t.sub,
+        t.left,
+        &format!("桌面陪伴 · v{}", env!("CARGO_PKG_VERSION")),
+        R { x: 96, y: 52, w: 260, h: 16 },
+    );
+
+    GdipFillRectangle(g, t.border, 20.0, 96.0, 360.0, 1.0);
+
+    text(g, t.small, t.sub, t.left, "代码许可", R { x: 20, y: 110, w: 200, h: 16 });
+    text(g, t.body, t.text, t.left, "MIT OR Apache-2.0", R { x: 20, y: 128, w: 300, h: 20 });
+
+    text(g, t.small, t.sub, t.left, "仓库", R { x: 20, y: 158, w: 200, h: 16 });
+    text(
+        g,
+        t.body,
+        t.text,
+        t.left,
+        "github.com/yanzi3313-cpu/TaffyPetRS",
+        R { x: 20, y: 176, w: 360, h: 20 },
+    );
+
+    text(g, t.small, t.sub, t.left, "素材", R { x: 20, y: 206, w: 200, h: 16 });
+    text(
+        g,
+        t.small,
+        t.text,
+        t.left,
+        "塔菲角色与图集版权归原作者，不在代码许可内",
+        R { x: 20, y: 224, w: 360, h: 18 },
+    );
+    text(
+        g,
+        t.small,
+        t.sub,
+        t.left,
+        "非官方同人作品，与权利方无关",
+        R { x: 20, y: 248, w: 360, h: 16 },
+    );
+
+    about_button(g, t, A_REPO, "打开仓库", hv == 1, true);
+    about_button(g, t, A_LOGS, "打开日志", hv == 2, false);
+    about_button(g, t, A_BACK, "返回", hv == 3, false);
+
+    text(
+        g,
+        t.small,
+        t.sub,
+        t.center,
+        "TaffyPetRS · Rust · 零第三方依赖",
+        R { x: 0, y: 342, w: W, h: 16 },
+    );
+}
 
 fn paint(hwnd: HWND) {
     unsafe {
@@ -250,6 +370,16 @@ fn paint(hwnd: HWND) {
 
         // 背景
         GdipFillRectangle(g, t.bg, 0.0, 0.0, W as f32, H as f32);
+
+        if about_open() {
+            paint_about(g, t, hv, &canvas);
+            GdipFlush(g, 1);
+            BitBlt(hdc, 0, 0, W, H, canvas.memdc, 0, 0, SRCCOPY);
+            GdipDeleteGraphics(g);
+            GdipDisposeImage(image);
+            EndPaint(hwnd, &ps);
+            return;
+        }
 
         // 头部
         let icon = tray::app_icon();
@@ -360,6 +490,7 @@ fn paint(hwnd: HWND) {
         };
         btn(BTN_SAY, "说句话", 8, false);
         btn(BTN_RECALL, "回到右下角", 9, false);
+        btn(BTN_ABOUT, "关于", 11, false);
         btn(BTN_QUIT, "退出桌宠", 10, true);
 
         text(
@@ -381,6 +512,25 @@ fn paint(hwnd: HWND) {
 
 // ---------- 窗口过程 ----------
 
+/// 用系统默认程序打开网址或目录（不经过 cmd，不会闪黑框）。
+unsafe fn shell_open(target: &str) {
+    let op = wide("open");
+    let file = wide(target);
+    ShellExecuteW(
+        0,
+        op.as_ptr(),
+        file.as_ptr(),
+        std::ptr::null(),
+        std::ptr::null(),
+        SW_SHOWNORMAL,
+    );
+}
+
+fn logs_dir() -> String {
+    let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
+    format!("{base}\\TaffyPetRS")
+}
+
 unsafe extern "system" fn ui_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_PAINT => {
@@ -391,7 +541,7 @@ unsafe extern "system" fn ui_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_MOUSEMOVE => {
             let x = (lp & 0xFFFF) as i16 as i32;
             let y = ((lp >> 16) & 0xFFFF) as i16 as i32;
-            let id = hit(x, y);
+            let id = if about_open() { about_hit(x, y) } else { hit(x, y) };
             let mut h = hover_slot().lock().unwrap();
             if *h != id {
                 *h = id;
@@ -417,7 +567,11 @@ unsafe extern "system" fn ui_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             GetCursorPos(&mut p);
             let mut rc = Rect::default();
             GetWindowRect(hwnd, &mut rc);
-            let id = hit(p.x - rc.left, p.y - rc.top);
+            let id = if about_open() {
+                about_hit(p.x - rc.left, p.y - rc.top)
+            } else {
+                hit(p.x - rc.left, p.y - rc.top)
+            };
             if id > 0 {
                 SetCursor(hand_cursor());
                 return 1;
@@ -427,7 +581,27 @@ unsafe extern "system" fn ui_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_LBUTTONUP => {
             let x = (lp & 0xFFFF) as i16 as i32;
             let y = ((lp >> 16) & 0xFFFF) as i16 as i32;
+            if about_open() {
+                match about_hit(x, y) {
+                    1 => shell_open("https://github.com/yanzi3313-cpu/TaffyPetRS"),
+                    2 => shell_open(&logs_dir()),
+                    3 => {
+                        ABOUT.store(false, Ordering::Relaxed);
+                        *hover_slot().lock().unwrap() = 0;
+                        InvalidateRect(hwnd, std::ptr::null(), 0);
+                    }
+                    _ => {}
+                }
+                return 0;
+            }
             let id = hit(x, y);
+            if id == 11 {
+                ABOUT.store(true, Ordering::Relaxed);
+                *hover_slot().lock().unwrap() = 0;
+                InvalidateRect(hwnd, std::ptr::null(), 0);
+                crate::diag::log("UI: 关于页");
+                return 0;
+            }
             if id > 0 {
                 let cmd = command_of(id);
                 let pet = *pet_slot().lock().unwrap();
@@ -478,6 +652,7 @@ unsafe fn center(hwnd: HWND) {
 /// 打开（或唤到前面）设置面板；`pet` 是桌宠窗口，用于回投命令。
 pub fn open(pet: HWND) {
     *pet_slot().lock().unwrap() = pet;
+    ABOUT.store(false, Ordering::Relaxed);
 
     let existing = *slot().lock().unwrap();
     if existing != 0 {

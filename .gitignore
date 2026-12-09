@@ -4,6 +4,7 @@
 # Installed copy, packaged binaries and local install scripts
 /app/
 /dist/
+/release/
 
 # Local linker config (machine-specific paths)
 /.cargo/
@@ -12,8 +13,7 @@
 /assets/skin.rgba
 /assets/taffy.ico
 *.rgba
-/预览.png
-/预览-设置.png
+/预览*.png
 
 # Internal working notes (contain local paths)
 /版本台账.md
